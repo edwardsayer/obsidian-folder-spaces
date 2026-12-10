@@ -3,11 +3,18 @@ import test from "node:test";
 
 import {
   findToolbarButton,
+  FRONT_MATTER_TITLE_PLUGIN_ID,
+  getDefaultItemDisplayName,
   getFolderSpaceTitle,
+  getFrontMatterTitleResolver,
   getRelativePathToFolderSpace,
+  getSourceCustomTitle,
   isMirrorAttribute,
   isPathInsideFolder,
-  normalizeState
+  MIRRORED_TITLE_ATTR,
+  mirrorItemTitleText,
+  normalizeState,
+  ORIGINAL_TITLE_ATTR
 } from "../src/compatibility-helpers.js";
 
 test("isMirrorAttribute accurately filters non-structural data attributes", () => {
@@ -160,4 +167,142 @@ test("getRelativePathToFolderSpace calculates relative paths correctly for root 
   // Identity
   assert.equal(getRelativePathToFolderSpace("docs", "docs"), "docs");
 });
+
+function createFakeTextEl(initialText: string, classes: string[] = []): HTMLElement {
+  const attrs = new Map<string, string>();
+  const classSet = new Set<string>(classes);
+  return {
+    textContent: initialText,
+    classList: {
+      contains: (cls: string) => classSet.has(cls)
+    },
+    hasAttribute: (name: string) => attrs.has(name),
+    getAttribute: (name: string) => attrs.get(name) ?? null,
+    setAttribute: (name: string, value: string) => {
+      attrs.set(name, value);
+    },
+    removeAttribute: (name: string) => {
+      attrs.delete(name);
+    }
+  } as unknown as HTMLElement;
+}
+
+test("getFrontMatterTitleResolver resolves titles via official API and respects explorer feature flag", () => {
+  const mockAppEnabled = {
+    plugins: {
+      getPlugin: (id: string) =>
+        id === FRONT_MATTER_TITLE_PLUGIN_ID
+          ? {
+              getDefer: () => ({
+                isFeaturesReady: () => true,
+                getApi: () => ({
+                  getEnabledFeatures: () => ["explorer", "tab"],
+                  getResolverFactory: () => ({
+                    createResolver: (name: string) =>
+                      name === "explorer"
+                        ? {
+                            resolve: (p: string) =>
+                              p === "notes/20261210-id.md" ? "Readable Custom Title" : null
+                          }
+                        : null
+                  })
+                })
+              })
+            }
+          : null
+    }
+  };
+
+  const { resolver, awaitReady } = getFrontMatterTitleResolver(mockAppEnabled);
+  assert.equal(awaitReady, null);
+  assert.ok(resolver);
+  assert.equal(resolver.resolve("notes/20261210-id.md"), "Readable Custom Title");
+  assert.equal(resolver.resolve("notes/plain.md"), null);
+
+  // Disabled explorer feature -> returns null resolver
+  const mockAppDisabled = {
+    plugins: {
+      getPlugin: () => ({
+        getDefer: () => ({
+          isFeaturesReady: () => true,
+          getApi: () => ({
+            getEnabledFeatures: () => ["tab"],
+            getResolverFactory: () => ({
+              createResolver: () => ({ resolve: () => "Should Not Apply" })
+            })
+          })
+        })
+      })
+    }
+  };
+  assert.equal(getFrontMatterTitleResolver(mockAppDisabled).resolver, null);
+
+  // Startup deferral -> returns awaitReady callback
+  const mockAppPending = {
+    plugins: {
+      getPlugin: () => ({
+        getDefer: () => ({
+          isFeaturesReady: () => false,
+          awaitFeatures: () => Promise.resolve()
+        })
+      })
+    }
+  };
+  const pending = getFrontMatterTitleResolver(mockAppPending);
+  assert.equal(pending.resolver, null);
+  assert.equal(typeof pending.awaitReady, "function");
+
+  // Absent plugin -> safe null
+  assert.deepEqual(getFrontMatterTitleResolver({}), { resolver: null, awaitReady: null });
+});
+
+test("getSourceCustomTitle detects custom display title from collapsed fileItems and ignores default or renaming items", () => {
+  const customItem = {
+    innerEl: createFakeTextEl("Quarterly Plan"),
+    file: { path: "work/2026-q4.md", name: "2026-q4.md", basename: "2026-q4" }
+  };
+  assert.equal(getDefaultItemDisplayName(customItem, "work/2026-q4.md"), "2026-q4");
+  assert.equal(getSourceCustomTitle(customItem, "work/2026-q4.md"), "Quarterly Plan");
+
+  const unmodifiedItem = {
+    innerEl: createFakeTextEl("2026-q4"),
+    file: { path: "work/2026-q4.md", name: "2026-q4.md", basename: "2026-q4" }
+  };
+  assert.equal(getSourceCustomTitle(unmodifiedItem, "work/2026-q4.md"), null);
+
+  const renamingItem = {
+    selfEl: createFakeTextEl("", ["is-being-renamed"]),
+    innerEl: createFakeTextEl("Editing...")
+  };
+  assert.equal(getSourceCustomTitle(renamingItem, "work/2026-q4.md"), null);
+});
+
+test("mirrorItemTitleText applies, restores original filename, and skips active inline rename", () => {
+  const textEl = createFakeTextEl("20261210-id");
+  const targetItem = { innerEl: textEl };
+
+  // Apply custom title
+  mirrorItemTitleText(targetItem, "My Friendly Title");
+  assert.equal(textEl.textContent, "My Friendly Title");
+  assert.equal(textEl.getAttribute(ORIGINAL_TITLE_ATTR), "20261210-id");
+  assert.equal(textEl.getAttribute(MIRRORED_TITLE_ATTR), "My Friendly Title");
+
+  // Update custom title preserves original filename
+  mirrorItemTitleText(targetItem, "Updated Title");
+  assert.equal(textEl.textContent, "Updated Title");
+  assert.equal(textEl.getAttribute(ORIGINAL_TITLE_ATTR), "20261210-id");
+
+  // Clearing custom title restores original filename and cleans attributes
+  mirrorItemTitleText(targetItem, null);
+  assert.equal(textEl.textContent, "20261210-id");
+  assert.equal(textEl.hasAttribute(ORIGINAL_TITLE_ATTR), false);
+  assert.equal(textEl.hasAttribute(MIRRORED_TITLE_ATTR), false);
+
+  // Active rename must not be overwritten
+  const renamingTextEl = createFakeTextEl("draft-rename");
+  renamingTextEl.setAttribute("contenteditable", "true");
+  mirrorItemTitleText({ innerEl: renamingTextEl }, "Should Not Clobber");
+  assert.equal(renamingTextEl.textContent, "draft-rename");
+});
+
 

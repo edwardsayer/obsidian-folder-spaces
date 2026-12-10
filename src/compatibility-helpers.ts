@@ -1,3 +1,7 @@
+export const ORIGINAL_TITLE_ATTR = "data-folder-spaces-original-title";
+export const MIRRORED_TITLE_ATTR = "data-folder-spaces-mirrored-title";
+export const FRONT_MATTER_TITLE_PLUGIN_ID = "obsidian-front-matter-title-plugin";
+
 export const STRUCTURAL_DATA_ATTRIBUTES = new Set([
   "data-file-basename",
   "data-file-extension",
@@ -5,6 +9,9 @@ export const STRUCTURAL_DATA_ATTRIBUTES = new Set([
   "data-file-path",
   "data-folder-name",
   "data-folder-path",
+  "data-folder-spaces-mirrored-icon",
+  "data-folder-spaces-mirrored-title",
+  "data-folder-spaces-original-title",
   "data-path",
   "data-tooltip-position",
   "data-type"
@@ -13,9 +20,49 @@ export const STRUCTURAL_DATA_ATTRIBUTES = new Set([
 export const ICON_ELEMENT_SELECTOR =
   ".obsidian-icon-folder-icon, .iconize-icon, .icon-folder-icon, [class*='icon-folder'], [class*='iconize']";
 
+export const ITEM_TITLE_TEXT_SELECTOR =
+  ".nav-file-title-content, .nav-folder-title-content, .tree-item-inner";
+
 export interface FileExplorerItemLike {
   selfEl?: HTMLElement;
   titleEl?: HTMLElement;
+  innerEl?: HTMLElement;
+  file?: {
+    path?: string;
+    name?: string;
+    basename?: string;
+  };
+  getTitle?: () => string;
+}
+
+export interface FrontMatterTitleResolver {
+  resolve(path: string): string | null;
+}
+
+interface FrontMatterTitleApiLike {
+  getResolverFactory?: () => {
+    createResolver?: (name: string) => FrontMatterTitleResolver | null;
+  } | null;
+  getEnabledFeatures?: () => string[];
+}
+
+interface FrontMatterTitleDeferLike {
+  isFeaturesReady?: () => boolean;
+  awaitFeatures?: () => Promise<void>;
+  getApi?: () => FrontMatterTitleApiLike | null;
+}
+
+interface FrontMatterTitlePluginLike {
+  getDefer?: () => FrontMatterTitleDeferLike | null;
+}
+
+interface PluginRegistryLike {
+  getPlugin?: (id: string) => unknown;
+}
+
+export interface FrontMatterTitleLookupResult {
+  resolver: FrontMatterTitleResolver | null;
+  awaitReady: (() => Promise<void>) | null;
 }
 
 export function getItemLabelElement(item: FileExplorerItemLike | undefined): HTMLElement | null {
@@ -90,6 +137,187 @@ export function mirrorIconElement(
     targetContainer.insertBefore(cloned, innerTextEl);
   } else {
     targetContainer.appendChild(cloned);
+  }
+}
+
+export function getItemTitleTextElement(item: FileExplorerItemLike | undefined): HTMLElement | null {
+  if (!item) {
+    return null;
+  }
+  if (item.innerEl) {
+    return item.innerEl;
+  }
+  const container = item.titleEl ?? item.selfEl;
+  if (!container || typeof container.querySelector !== "function") {
+    return null;
+  }
+  return container.querySelector<HTMLElement>(ITEM_TITLE_TEXT_SELECTOR);
+}
+
+export function isItemBeingRenamed(item: FileExplorerItemLike | undefined): boolean {
+  if (!item) {
+    return false;
+  }
+  const candidates = [item.selfEl, item.titleEl, getItemTitleTextElement(item)];
+  for (const el of candidates) {
+    if (!el) {
+      continue;
+    }
+    if (el.classList?.contains("is-being-renamed")) {
+      return true;
+    }
+    if (el.getAttribute?.("contenteditable") === "true") {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getDefaultItemDisplayName(
+  item: FileExplorerItemLike | undefined,
+  path: string
+): string {
+  if (item && typeof item.getTitle === "function") {
+    try {
+      const nativeTitle = item.getTitle();
+      if (typeof nativeTitle === "string" && nativeTitle.length > 0) {
+        return nativeTitle;
+      }
+    } catch {
+      // Fallback to file metadata / path parsing below.
+    }
+  }
+  const fileName = item?.file?.name;
+  if (typeof fileName === "string" && fileName.length > 0) {
+    if (fileName.toLowerCase().endsWith(".md") && typeof item?.file?.basename === "string") {
+      return item.file.basename;
+    }
+    return fileName;
+  }
+  const trimmed = path.replace(/^\/+|\/+$/g, "");
+  const lastSegment = trimmed.includes("/") ? trimmed.slice(trimmed.lastIndexOf("/") + 1) : trimmed;
+  return lastSegment.toLowerCase().endsWith(".md") ? lastSegment.slice(0, -3) : lastSegment;
+}
+
+export function getSourceCustomTitle(
+  item: FileExplorerItemLike | undefined,
+  path: string
+): string | null {
+  if (!item || isItemBeingRenamed(item)) {
+    return null;
+  }
+  const textEl = getItemTitleTextElement(item);
+  const text = textEl?.textContent?.trim() ?? "";
+  if (text.length === 0) {
+    return null;
+  }
+  const defaultName = getDefaultItemDisplayName(item, path).trim();
+  return text !== defaultName ? text : null;
+}
+
+export function getFrontMatterTitleResolver(app: unknown): FrontMatterTitleLookupResult {
+  // INTERNAL API: app.plugins.getPlugin - optional third-party Front Matter Title
+  // official API integration with runtime detection and graceful fallback.
+  const plugins = (app as { plugins?: PluginRegistryLike } | null | undefined)?.plugins;
+  if (!plugins || typeof plugins.getPlugin !== "function") {
+    return { resolver: null, awaitReady: null };
+  }
+  let rawPlugin: unknown;
+  try {
+    rawPlugin = plugins.getPlugin(FRONT_MATTER_TITLE_PLUGIN_ID);
+  } catch {
+    return { resolver: null, awaitReady: null };
+  }
+  const fmtPlugin = rawPlugin as FrontMatterTitlePluginLike | null | undefined;
+  if (!fmtPlugin || typeof fmtPlugin.getDefer !== "function") {
+    return { resolver: null, awaitReady: null };
+  }
+  let defer: FrontMatterTitleDeferLike | null | undefined;
+  try {
+    defer = fmtPlugin.getDefer();
+  } catch {
+    return { resolver: null, awaitReady: null };
+  }
+  if (!defer) {
+    return { resolver: null, awaitReady: null };
+  }
+  if (typeof defer.isFeaturesReady === "function" && !defer.isFeaturesReady()) {
+    const awaitReady =
+      typeof defer.awaitFeatures === "function"
+        ? () => defer?.awaitFeatures?.() ?? Promise.resolve()
+        : null;
+    return { resolver: null, awaitReady };
+  }
+  let api: FrontMatterTitleApiLike | null | undefined;
+  try {
+    api = defer.getApi?.();
+  } catch {
+    return { resolver: null, awaitReady: null };
+  }
+  if (!api) {
+    return { resolver: null, awaitReady: null };
+  }
+  const enabledFeatures = api.getEnabledFeatures?.();
+  if (Array.isArray(enabledFeatures) && !enabledFeatures.includes("explorer")) {
+    return { resolver: null, awaitReady: null };
+  }
+  let rawResolver: FrontMatterTitleResolver | null | undefined;
+  try {
+    rawResolver = api.getResolverFactory?.()?.createResolver?.("explorer");
+  } catch {
+    return { resolver: null, awaitReady: null };
+  }
+  if (!rawResolver || typeof rawResolver.resolve !== "function") {
+    return { resolver: null, awaitReady: null };
+  }
+  const safeResolver: FrontMatterTitleResolver = {
+    resolve(filePath: string): string | null {
+      try {
+        const resolved = rawResolver?.resolve(filePath);
+        if (typeof resolved === "string") {
+          const trimmed = resolved.trim();
+          return trimmed.length > 0 ? trimmed : null;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    }
+  };
+  return { resolver: safeResolver, awaitReady: null };
+}
+
+export function mirrorItemTitleText(
+  targetItem: FileExplorerItemLike | undefined,
+  customTitle: string | null
+): void {
+  if (!targetItem || isItemBeingRenamed(targetItem)) {
+    return;
+  }
+  const textEl = getItemTitleTextElement(targetItem);
+  if (!textEl) {
+    return;
+  }
+
+  const nextTitle = customTitle?.trim() ?? "";
+  if (nextTitle.length > 0) {
+    if (!textEl.hasAttribute(ORIGINAL_TITLE_ATTR)) {
+      textEl.setAttribute(ORIGINAL_TITLE_ATTR, textEl.textContent ?? "");
+    }
+    if (textEl.textContent !== nextTitle) {
+      textEl.textContent = nextTitle;
+    }
+    textEl.setAttribute(MIRRORED_TITLE_ATTR, nextTitle);
+    return;
+  }
+
+  if (textEl.hasAttribute(MIRRORED_TITLE_ATTR)) {
+    const originalTitle = textEl.getAttribute(ORIGINAL_TITLE_ATTR);
+    if (originalTitle !== null && textEl.textContent !== originalTitle) {
+      textEl.textContent = originalTitle;
+    }
+    textEl.removeAttribute(ORIGINAL_TITLE_ATTR);
+    textEl.removeAttribute(MIRRORED_TITLE_ATTR);
   }
 }
 

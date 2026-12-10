@@ -1,13 +1,17 @@
 import { Plugin, debounce } from "obsidian";
 
 import {
+  getFrontMatterTitleResolver,
   getItemLabelElement,
   getMirrorAttributes,
+  getSourceCustomTitle,
   getSourceIconElement,
   isHTMLElement,
   isMirrorAttribute,
   mirrorIconElement,
-  type FileExplorerItemLike
+  mirrorItemTitleText,
+  type FileExplorerItemLike,
+  type FrontMatterTitleResolver
 } from "./compatibility-helpers.js";
 import { FOLDER_SPACES_VIEW_TYPE } from "./api.js";
 
@@ -34,6 +38,7 @@ export class FileExplorerCompatibilityBridge {
   private readonly mirroredAttributesByElement = new WeakMap<HTMLElement, Set<string>>();
   private readonly observersByContainer = new Map<HTMLElement, MutationObserver>();
   private readonly sync = debounce(() => this.syncNow(), 50, true);
+  private awaitingFrontMatterTitleReady = false;
 
   constructor(private readonly plugin: Plugin) {}
 
@@ -53,6 +58,8 @@ export class FileExplorerCompatibilityBridge {
     this.plugin.registerEvent(this.plugin.app.vault.on("create", () => this.sync()));
     this.plugin.registerEvent(this.plugin.app.vault.on("delete", () => this.sync()));
     this.plugin.registerEvent(this.plugin.app.vault.on("rename", () => this.sync()));
+    this.plugin.registerEvent(this.plugin.app.metadataCache.on("changed", () => this.sync()));
+    this.plugin.registerEvent(this.plugin.app.metadataCache.on("resolved", () => this.sync()));
 
     this.plugin.register(() => {
       this.sync.cancel();
@@ -74,12 +81,29 @@ export class FileExplorerCompatibilityBridge {
     const iconsByPath: Map<string, HTMLElement | null> = sourceViews.length > 0
       ? this.getSourceIconsByPath(sourceViews)
       : new Map<string, HTMLElement | null>();
+    const titlesByPath: Map<string, string> = sourceViews.length > 0
+      ? this.getSourceTitlesByPath(sourceViews)
+      : new Map<string, string>();
     const headerAttributes: Map<string, string> = sourceViews.length > 0
       ? this.getHeaderAttributes(sourceViews)
       : new Map<string, string>();
 
+    const fmtLookup = getFrontMatterTitleResolver(this.plugin.app);
+    if (fmtLookup.awaitReady && !this.awaitingFrontMatterTitleReady) {
+      this.awaitingFrontMatterTitleReady = true;
+      void fmtLookup
+        .awaitReady()
+        .then(() => {
+          this.awaitingFrontMatterTitleReady = false;
+          this.sync();
+        })
+        .catch(() => {
+          this.awaitingFrontMatterTitleReady = false;
+        });
+    }
+
     for (const targetView of targetViews) {
-      this.mirrorFileItemAttributes(targetView, attributesByPath, iconsByPath);
+      this.mirrorFileItemAttributes(targetView, attributesByPath, iconsByPath, titlesByPath, fmtLookup.resolver);
       this.mirrorHeaderAttributes(targetView, headerAttributes);
     }
   }
@@ -108,6 +132,7 @@ export class FileExplorerCompatibilityBridge {
         const hasRelevantMutation = mutations.some(
           (mutation) =>
             mutation.type === "childList" ||
+            mutation.type === "characterData" ||
             (mutation.type === "attributes" && isMirrorAttribute(mutation.attributeName))
         );
         if (hasRelevantMutation) {
@@ -117,6 +142,7 @@ export class FileExplorerCompatibilityBridge {
       observer.observe(container, {
         attributes: true,
         childList: true,
+        characterData: true,
         subtree: true
       });
       this.observersByContainer.set(container, observer);
@@ -179,6 +205,21 @@ export class FileExplorerCompatibilityBridge {
     return iconsByPath;
   }
 
+  private getSourceTitlesByPath(sourceViews: FileExplorerViewLike[]): Map<string, string> {
+    const titlesByPath = new Map<string, string>();
+
+    for (const sourceView of sourceViews) {
+      for (const [path, item] of Object.entries(sourceView.fileItems ?? {})) {
+        const customTitle = getSourceCustomTitle(item, path);
+        if (customTitle) {
+          titlesByPath.set(path, customTitle);
+        }
+      }
+    }
+
+    return titlesByPath;
+  }
+
   private getHeaderAttributes(sourceViews: FileExplorerViewLike[]): Map<string, string> {
     for (const sourceView of sourceViews) {
       const attributes = getMirrorAttributes(sourceView.headerDom?.navButtonsEl);
@@ -193,7 +234,9 @@ export class FileExplorerCompatibilityBridge {
   private mirrorFileItemAttributes(
     targetView: FileExplorerViewLike,
     attributesByPath: Map<string, Map<string, string>>,
-    iconsByPath: Map<string, HTMLElement | null>
+    iconsByPath: Map<string, HTMLElement | null>,
+    titlesByPath: Map<string, string>,
+    frontMatterTitleResolver: FrontMatterTitleResolver | null
   ): void {
     for (const [path, item] of Object.entries(targetView.fileItems ?? {})) {
       const el = getItemLabelElement(item);
@@ -201,6 +244,8 @@ export class FileExplorerCompatibilityBridge {
         this.applyMirroredAttributes(el, attributesByPath.get(path) ?? new Map<string, string>());
       }
       mirrorIconElement(item, iconsByPath.get(path) ?? null);
+      const customTitle = frontMatterTitleResolver?.resolve(path) ?? titlesByPath.get(path) ?? null;
+      mirrorItemTitleText(item, customTitle);
     }
   }
 
