@@ -423,6 +423,52 @@ export function makeDockable(view: View): boolean {
       }
     }
 
+    // Native sidebar views (search, tag, outline, backlink, file-explorer, ...)
+    // inherit from View rather than ItemView and therefore lack `actionsEl`.
+    // Once promoted onto ItemView.prototype, Obsidian's `addAction()` would
+    // throw `Cannot read properties of undefined (reading 'prepend')` unless
+    // we guard missing `actionsEl` on the bridged prototype.
+    if (!copiedKeys.has("addAction")) {
+      const nativeItemAddAction = (
+        ItemView.prototype as unknown as {
+          addAction?: (icon: string, title: string, callback: (evt: MouseEvent) => unknown) => HTMLElement;
+        }
+      ).addAction;
+      Object.defineProperty(dockablePrototype, "addAction", {
+        configurable: true,
+        writable: true,
+        value(
+          this: View & { actionsEl?: HTMLElement | null; containerEl?: HTMLElement | null },
+          icon: string,
+          title: string,
+          callback: (evt: MouseEvent) => unknown
+        ): HTMLElement | null {
+          if (this.actionsEl && typeof nativeItemAddAction === "function") {
+            return nativeItemAddAction.call(this, icon, title, callback);
+          }
+          const fallbackContainer =
+            this.containerEl?.querySelector<HTMLElement>(".view-actions") ??
+            this.containerEl?.querySelector<HTMLElement>(".nav-buttons-container") ??
+            null;
+          const actionEl =
+            fallbackContainer && typeof fallbackContainer.createDiv === "function"
+              ? fallbackContainer.createDiv({
+                  cls: "clickable-icon view-action",
+                  attr: { "aria-label": title }
+                })
+              : null;
+          if (!actionEl) {
+            return null;
+          }
+          setIcon(actionEl, icon);
+          actionEl.addEventListener("click", (evt: MouseEvent) => {
+            callback(evt);
+          });
+          return actionEl;
+        }
+      });
+    }
+
     Object.setPrototypeOf(view, dockablePrototype);
     return view instanceof ItemView;
   } catch (error) {
@@ -3176,6 +3222,16 @@ function resolveFileOpenTargetLeaf(view: PatchedExplorerView): WorkspaceLeaf | n
   const currentWin = getWindowOfLeaf(currentLeaf);
   const isPopout = isPopoutWindow(currentWin);
   const popoutEngine = view.popoutLayoutEngine;
+
+  // 2a. Sticky Space 內的 FolderSpaces（側欄 Panel 或 Float View）必須交由 WindowSpaces Space Router 落點
+  const stickyBody = currentWin?.document?.body;
+  if (
+    stickyBody &&
+    (stickyBody.classList.contains("window-spaces-sticky-rail-panel-win") ||
+      stickyBody.classList.contains("window-spaces-sticky-float-win"))
+  ) {
+    return workspace.getLeaf("tab");
+  }
 
   // 2. 如果 Folder Space 位於 Popout 視窗的側欄欄位中
   if (isPopout && popoutEngine && currentWin && popoutEngine.isLeafInSideColumn(currentWin, currentLeaf)) {
