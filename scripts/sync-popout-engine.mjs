@@ -52,6 +52,13 @@ const isDryRun = process.argv.includes("--dry-run");
 const isCheck = process.argv.includes("--check");
 
 /**
+ * 將 Buffer 轉為 LF 正規化字串，避免跨平台 CRLF/LF checkout 差異造成假陽性。
+ */
+function normalizeLf(buf) {
+  return buf.toString("utf8").replace(/\r\n/g, "\n");
+}
+
+/**
  * 複製檔案
  */
 function copyFile(fileName) {
@@ -72,17 +79,22 @@ function copyFile(fileName) {
     }
     const targetContent = readFileSync(targetPath);
     const identical = content.equals(targetContent);
-    console.log(`${identical ? "✅" : "❌"} ${fileName}: ${identical ? "byte-identical" : "內容不同"}`);
-    return identical;
+    const lfIdentical = identical || normalizeLf(content) === normalizeLf(targetContent);
+    console.log(
+      `${lfIdentical ? "✅" : "❌"} ${fileName}: ${
+        identical ? "byte-identical" : lfIdentical ? "內容相同（僅換行符差異）" : "內容不同"
+      }`
+    );
+    return lfIdentical;
   }
 
   if (isDryRun) {
     const targetExists = existsSync(targetPath);
     const targetContent = targetExists ? readFileSync(targetPath) : null;
-    const identical = targetContent?.equals(content) ?? false;
+    const identical = targetContent ? normalizeLf(targetContent) === normalizeLf(content) : false;
     console.log(`\n📝 將複製：${fileName} → ${fileName}`);
     console.log(`   大小：${content.length} bytes`);
-    console.log(`   目前狀態：${targetExists ? (identical ? "byte-identical" : "內容不同") : "目標不存在"}`);
+    console.log(`   目前狀態：${targetExists ? (identical ? "內容相同" : "內容不同") : "目標不存在"}`);
     return true;
   }
 

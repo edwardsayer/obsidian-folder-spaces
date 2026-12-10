@@ -54,6 +54,15 @@ export type PopoutSide = "left" | "right";
 
 export const INITIAL_SPLIT_RATIO = 0.34;
 
+function isStickyManagedWindow(win: Window): boolean {
+  const body = win?.document?.body;
+  return Boolean(
+    body &&
+    (body.classList.contains("window-spaces-sticky-float-win") ||
+      body.classList.contains("window-spaces-sticky-rail-panel-win"))
+  );
+}
+
 export interface PopoutPane {
   tabs: WorkspaceParent;
   left: number;
@@ -316,27 +325,20 @@ function isSidebarColumnElement(columnEl: HTMLElement | null | undefined): boole
   return !!columnEl && columnEl.classList.contains("window-spaces-sidebar-column");
 }
 
-type ObsidianElementQuery = HTMLElement & {
-  find?: <T extends HTMLElement = HTMLElement>(selector: string) => T | null;
-  findAll?: <T extends HTMLElement = HTMLElement>(selector: string) => T[];
-};
-
 function findElement(root: HTMLElement, selector: string): HTMLElement | null {
-  const finder = (root as ObsidianElementQuery).find;
+  const finder: unknown = Reflect.get(root, "find");
   if (typeof finder === "function") {
-    return Reflect.apply(finder, root, [selector]);
+    return Reflect.apply(finder, root, [selector]) as HTMLElement | null;
   }
   return root.querySelector<HTMLElement>(selector);
 }
 
 function findElements(root: HTMLElement, selector: string): HTMLElement[] {
-  const finder = (root as ObsidianElementQuery).findAll;
+  const finder: unknown = Reflect.get(root, "findAll");
   if (typeof finder === "function") {
-    return Reflect.apply(finder, root, [selector]);
+    return Reflect.apply(finder, root, [selector]) as HTMLElement[];
   }
-  return typeof root.findAll === "function"
-    ? root.findAll(selector)
-    : Array.from(root.querySelectorAll<HTMLElement>(selector));
+  return Array.from(root.querySelectorAll<HTMLElement>(selector));
 }
 
 export class PopoutLayoutEngine {
@@ -509,6 +511,11 @@ export class PopoutLayoutEngine {
    * 直接建立新的頂層欄位，不再回退塞入現有的最外欄位（避免把 view 誤塞進內容欄位）。
    */
   async ensureSideColumn(win: Window, side: PopoutSide, viewType?: string): Promise<WorkspaceLeaf> {
+    if (isStickyManagedWindow(win)) {
+      return viewType
+        ? this.ensureCenterPanel(win, viewType)
+        : this.openPanelInEditor(win);
+    }
     const workspace = this.workspace;
     const columnEl = this.getColumnElement(win, side);
 
@@ -646,6 +653,11 @@ export class PopoutLayoutEngine {
    * 同步建立/回傳側欄 leaf，不進行 reveal / setViewState（由第三方呼叫端後續設定）。
    */
   openSideLeafSync(win: Window, side: PopoutSide): WorkspaceLeaf | null {
+    if (isStickyManagedWindow(win)) {
+      const activeLeaf = this.getActiveLeafInWindow(win) || this.getLastLeafInWindow(win);
+      const tabs = (activeLeaf as unknown as ExtendedWorkspaceLeaf | null)?.parent;
+      return tabs ? this.createLeafInTabs(tabs) : null;
+    }
     const workspace = this.workspace;
     // 與 ensureSideColumn 相同的主動定位語意：該側沒有側欄欄位時直接建立
     // 新的頂層欄位，不回退塞入現有的最外欄位。
@@ -803,6 +815,7 @@ export class PopoutLayoutEngine {
   /** 判斷 leaf 是否位於 Popout 視窗的「偽側欄」（被 UI 標記為 sidebar 的頂層欄位）中。 */
   isLeafInSideColumn(win: Window, leaf: WorkspaceLeaf | null | undefined): boolean {
     if (!leaf || getWindowOfLeaf(leaf) !== win) return false;
+    if (isStickyManagedWindow(win)) return false;
     const extLeaf = leaf as unknown as ExtendedWorkspaceLeaf;
     const container = extLeaf.containerEl || (leaf.view as { containerEl?: HTMLElement } | null)?.containerEl;
     if (!(isHTMLElement(container))) return false;

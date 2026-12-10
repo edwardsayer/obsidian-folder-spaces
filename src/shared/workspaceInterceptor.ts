@@ -11,6 +11,7 @@ export interface WorkspaceInterceptorParticipant {
   engine: PopoutLayoutEngine;
   isEnabled?: () => boolean;
   isManagedWindow?: (win: Window) => boolean;
+  isExcludedWindow?: (win: Window) => boolean;
 }
 
 interface EnsureSideLeafOptions {
@@ -171,6 +172,14 @@ function getParticipantForWindow(
   for (const participant of state.participants.values()) {
     if (!isParticipantEnabled(participant)) continue;
     try {
+      if (participant.isExcludedWindow?.(win)) return null;
+    } catch {
+      // A failing exclusion check must not block other participants.
+    }
+  }
+  for (const participant of state.participants.values()) {
+    if (!isParticipantEnabled(participant)) continue;
+    try {
       if (!participant.isManagedWindow || participant.isManagedWindow(win)) return participant;
     } catch {
       // A failing plugin policy must not affect other participants.
@@ -238,6 +247,12 @@ async function routeEnsureSideLeaf(
   side: "left" | "right",
   options: EnsureSideLeafOptions
 ): Promise<WorkspaceLeaf | null> {
+  // Core plugins trigger ensureSideLeaf(..., { reveal: false }) during startup layout-ready;
+  // never hijack silent background initialization into a popout window.
+  if (options.reveal === false && options.active !== true) return null;
+  const wsLayoutReady = (state.workspace as { layoutReady?: boolean }).layoutReady;
+  if (wsLayoutReady === false) return null;
+
   const activeWindow = getActivePopoutWindow(state);
   const participant = activeWindow ? getParticipantForWindow(state, activeWindow) : null;
   const engine = participant?.engine ?? null;

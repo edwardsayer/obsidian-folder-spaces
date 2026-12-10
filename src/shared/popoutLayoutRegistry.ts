@@ -38,12 +38,19 @@ interface PopoutLayoutRegistryState {
   activeId: string | null;
   activeEngine: PopoutLayoutEngine | null;
   methodWrappers: Map<PropertyKey, (...args: unknown[]) => unknown>;
-  proxy: PopoutLayoutEngineWithWindow;
+  proxy: PopoutLayoutEngineWithWindow | null;
+  openingNewPopoutDepth: number;
 }
 
 type GlobalNamespace = typeof window & {
   [POPOUT_LAYOUT_REGISTRY_KEY]?: PopoutLayoutRegistryState;
 };
+
+/** Whether any candidate is currently opening a new popout window via `openNewPopoutWindow()`. */
+export function isPopoutRegistryOpeningWindow(): boolean {
+  const namespace = window as unknown as GlobalNamespace;
+  return (namespace[POPOUT_LAYOUT_REGISTRY_KEY]?.openingNewPopoutDepth ?? 0) > 0;
+}
 
 function compareRevisions(left: string, right: string): number {
   return left === right ? 0 : left > right ? 1 : -1;
@@ -128,35 +135,40 @@ function createStableProxy(state: PopoutLayoutRegistryState): PopoutLayoutEngine
   target.openNewPopoutWindow = async () => {
     const engine = state.activeEngine;
     if (!engine) return null;
-    const workspace = engine.workspace as ExtendedWorkspace & { openPopoutLeaf?: () => WorkspaceLeaf };
-    // INTERNAL API: Workspace.openPopoutLeaf - d.ts 有宣告但官方文件未記載（asar-findings #3：帶 WorkspaceWindowInitData 消除兩階段跳動）
-    const leaf = workspace.openPopoutLeaf?.();
-    if (!leaf) return null;
-
-    const extLeaf = leaf as unknown as ExtendedWorkspaceLeaf;
-    await Promise.resolve(extLeaf.setViewState({ type: "empty" }));
-
-    const win = await waitForPopoutWindow(leaf);
-    if (!win) {
-      console.warn("Popout leaf was created, but its Window was not mounted in time.");
-      return null;
-    }
+    state.openingNewPopoutDepth = (state.openingNewPopoutDepth ?? 0) + 1;
     try {
-      win.focus?.();
-    } catch (e) {
-      console.warn("Failed to focus new popout window:", e);
-    }
+      const workspace = engine.workspace as ExtendedWorkspace & { openPopoutLeaf?: () => WorkspaceLeaf };
+      // INTERNAL API: Workspace.openPopoutLeaf - d.ts 有宣告但官方文件未記載（asar-findings #3：帶 WorkspaceWindowInitData 消除兩階段跳動）
+      const leaf = workspace.openPopoutLeaf?.();
+      if (!leaf) return null;
 
-    for (const candidate of state.candidates.values()) {
-      if (candidate.initializeNewPopoutWindow) {
-        try {
-          await candidate.initializeNewPopoutWindow(win);
-        } catch (e) {
-          console.warn(`Popout new-window initializer failed (${candidate.id}):`, e);
+      const extLeaf = leaf as unknown as ExtendedWorkspaceLeaf;
+      await Promise.resolve(extLeaf.setViewState({ type: "empty" }));
+
+      const win = await waitForPopoutWindow(leaf);
+      if (!win) {
+        console.warn("Popout leaf was created, but its Window was not mounted in time.");
+        return null;
+      }
+      try {
+        win.focus?.();
+      } catch (e) {
+        console.warn("Failed to focus new popout window:", e);
+      }
+
+      for (const candidate of state.candidates.values()) {
+        if (candidate.initializeNewPopoutWindow) {
+          try {
+            await candidate.initializeNewPopoutWindow(win);
+          } catch (e) {
+            console.warn(`Popout new-window initializer failed (${candidate.id}):`, e);
+          }
         }
       }
+      return { win, leaf };
+    } finally {
+      state.openingNewPopoutDepth = Math.max(0, (state.openingNewPopoutDepth ?? 1) - 1);
     }
-    return { win, leaf };
   };
 
   return new Proxy(target, {
@@ -223,12 +235,13 @@ function getRegistryState(): PopoutLayoutRegistryState {
   const existing = namespace[POPOUT_LAYOUT_REGISTRY_KEY];
   if (existing) return existing;
 
-  const state = {
+  const state: PopoutLayoutRegistryState = {
     candidates: new Map<string, StoredCandidate>(),
     activeId: null,
     activeEngine: null,
     methodWrappers: new Map<PropertyKey, (...args: unknown[]) => unknown>(),
-    proxy: undefined as unknown as PopoutLayoutEngineWithWindow,
+    proxy: null,
+    openingNewPopoutDepth: 0,
   };
   state.proxy = createStableProxy(state);
   namespace[POPOUT_LAYOUT_REGISTRY_KEY] = state;
@@ -270,6 +283,9 @@ export function acquirePopoutLayoutEngine(
     initializeNewPopoutWindow: candidate.initializeNewPopoutWindow,
   });
   selectActiveCandidate(state);
+  if (!state.proxy) {
+    state.proxy = createStableProxy(state);
+  }
   return state.proxy;
 }
 
