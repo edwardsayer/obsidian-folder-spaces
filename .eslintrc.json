@@ -8,6 +8,9 @@
   "globals": {
     "activeWindow": "readonly",
     "activeDocument": "readonly",
+    "createDiv": "readonly",
+    "createEl": "readonly",
+    "createSpan": "readonly",
     "NodeJS": "readonly"
   },
   "parser": "./scripts/eslint-parser.cjs",

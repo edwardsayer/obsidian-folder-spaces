@@ -456,7 +456,12 @@ export function makeDockable(view: View): boolean {
                   cls: "clickable-icon view-action",
                   attr: { "aria-label": title }
                 })
-              : null;
+              : typeof createDiv === "function"
+                ? createDiv({
+                    cls: "clickable-icon view-action",
+                    attr: { "aria-label": title }
+                  })
+                : null;
           if (!actionEl) {
             return null;
           }
@@ -3928,7 +3933,12 @@ function addFolderSpaceAction(
 ): HTMLElement | null {
   const navButtonsEl = view.headerDom?.navButtonsEl;
   if (!navButtonsEl) {
-    return null;
+    return typeof createDiv === "function"
+      ? createDiv({
+          cls: "clickable-icon view-action",
+          attr: { "aria-label": title, "data-tooltip": title }
+        })
+      : null;
   }
   const actionEl = navButtonsEl.createEl("button", {
     cls: "clickable-icon view-action",
