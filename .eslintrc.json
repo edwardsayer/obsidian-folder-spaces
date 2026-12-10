@@ -32,8 +32,42 @@
       "warn",
       {
         "argsIgnorePattern": "^_",
-        "caughtErrorsIgnorePattern": "^_",
         "varsIgnorePattern": "^_"
+      }
+    ],
+    "@typescript-eslint/no-unsafe-return": "error",
+    "@typescript-eslint/no-unnecessary-type-assertion": "error",
+    "@typescript-eslint/unbound-method": "error",
+    "no-restricted-properties": [
+      "error",
+      {
+        "object": "navigator",
+        "property": "clipboard",
+        "message": "Community Store 審核會把任何剪貼簿存取（即使僅寫入）列為 Behavior 通報項。請改用原生等價功能，不要使用 navigator.clipboard。"
+      },
+      {
+        "object": "document",
+        "property": "createElement",
+        "message": "Obsidian 審核規則 (obsidianmd/prefer-create-el) 要求改用 createEl/createDiv/createSpan 等原生 Helper。"
+      }
+    ],
+    "no-restricted-syntax": [
+      "error",
+      {
+        "selector": "CallExpression[callee.property.name='createEl'][arguments.0.value='style']",
+        "message": "Community Store 審核禁止動態建立 <style> 元素（視為 Error），請將樣式寫入 styles.css。"
+      },
+      {
+        "selector": "CallExpression[callee.name='createEl'][arguments.0.value='style']",
+        "message": "Community Store 審核禁止動態建立 <style> 元素（視為 Error），請將樣式寫入 styles.css。"
+      },
+      {
+        "selector": "MemberExpression[object.object.property.name='app'][object.property.name='workspace'][property.name='activeLeaf']",
+        "message": "Workspace.activeLeaf 已棄用，請改用 getActiveViewOfType() 或 getMostRecentLeaf()。"
+      },
+      {
+        "selector": "MemberExpression[object.object.name='app'][object.property.name='workspace'][property.name='activeLeaf']",
+        "message": "Workspace.activeLeaf 已棄用，請改用 getActiveViewOfType() 或 getMostRecentLeaf()。"
       }
     ],
     "@typescript-eslint/no-explicit-any": "off"
