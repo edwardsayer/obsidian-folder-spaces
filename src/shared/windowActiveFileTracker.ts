@@ -1,5 +1,5 @@
 import type { App, WorkspaceLeaf, TFile } from "obsidian";
-import { getWindowOfLeaf } from "./popoutLayout.js";
+import { getWindowOfLeaf, isStickyManagedWindow, isStickyRailPanelWindow } from "./popoutLayout.js";
 
 export interface PatchableViewOnFileOpen {
   onFileOpen?: (file: TFile | null) => void;
@@ -132,19 +132,23 @@ export class WindowActiveFileTracker {
       }
       return null;
     }
-    // Native setActiveLeaf updates the editor before the debounced
-    // active-leaf-change event. Prefer that live file over the previous
-    // cached note so lookups during a tab switch cannot lag one tab behind.
-    // INTERNAL API: Workspace.activeLeaf (deprecated) - same rationale as above:
-    // read view.file directly to avoid re-entering the getActiveFile hook.
-    const activeLeaf = this.app?.workspace
-      ? (this.app.workspace as { activeLeaf?: WorkspaceLeaf | null }).activeLeaf
-      : null;
-    if (activeLeaf && getWindowOfLeaf(activeLeaf) === win) {
-      const view = activeLeaf.view as { file?: unknown } | null;
-      const leafFile = view?.file;
-      if (isTFile(leafFile)) {
-        return leafFile;
+    // Sticky Rail Side Panels host follower views (Outline / Backlinks / File Properties)
+    // whose own `view.file` may be stale; always serve the synced active Float note.
+    if (!isStickyRailPanelWindow(win)) {
+      // Native setActiveLeaf updates the editor before the debounced
+      // active-leaf-change event. Prefer that live file over the previous
+      // cached note so lookups during a tab switch cannot lag one tab behind.
+      // INTERNAL API: Workspace.activeLeaf (deprecated) - same rationale as above:
+      // read view.file directly to avoid re-entering the getActiveFile hook.
+      const activeLeaf = this.app?.workspace
+        ? (this.app.workspace as { activeLeaf?: WorkspaceLeaf | null }).activeLeaf
+        : null;
+      if (activeLeaf && getWindowOfLeaf(activeLeaf) === win) {
+        const view = activeLeaf.view as { file?: unknown } | null;
+        const leafFile = view?.file;
+        if (isTFile(leafFile)) {
+          return leafFile;
+        }
       }
     }
     // Keep the last note for this window while a sidebar or another window
@@ -196,7 +200,15 @@ export class WindowActiveFileTracker {
     if (!viewWindow || !this.state.lastActiveWindow) {
       return true;
     }
-    return viewWindow === this.state.lastActiveWindow;
+    if (viewWindow === this.state.lastActiveWindow) {
+      return true;
+    }
+    // In Sticky Mode, note editors live in Float windows while follower sidebar
+    // views (Outline / Backlinks / File Properties) live in Sticky Rail Panels.
+    return (
+      isStickyManagedWindow(this.state.lastActiveWindow) &&
+      isStickyRailPanelWindow(viewWindow)
+    );
   }
 
   /**

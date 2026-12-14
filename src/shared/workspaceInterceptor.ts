@@ -1,5 +1,6 @@
 import { App, WorkspaceLeaf, TFile } from "obsidian";
 import { getWindowOfLeaf, isPopoutWindow, PopoutLayoutEngine } from "./popoutLayout.js";
+import { SHARED_IMPLEMENTATION_REVISION } from "./sharedVersion.js";
 import { WindowActiveFileTracker } from "./windowActiveFileTracker.js";
 
 /**
@@ -83,6 +84,7 @@ interface InterceptorState {
   participants: Map<string, WorkspaceInterceptorParticipant>;
   tracker: WindowActiveFileTracker;
   installed: boolean;
+  implementationRevision?: string;
   originalMethods?: OriginalWorkspaceMethods;
   eventRefs?: unknown[];
 }
@@ -213,19 +215,125 @@ function routeGetLeaf(
       newLeaf === "split"
         ? engine.getCenterLeafSync(activeWindow)
         : engine.getCenterLeafSync(activeWindow, newLeaf);
-    return newLeaf === "split" ? splitCenterLeaf(state.workspace, centerLeaf) : centerLeaf;
+    const routedLeaf = newLeaf === "split" ? splitCenterLeaf(state.workspace, centerLeaf) : centerLeaf;
+    if (routedLeaf) attachPostRouteOpenSync(state, routedLeaf, activeWindow);
+    return routedLeaf;
   }
 
   const activeLeaf = engine.getActiveLeafInWindow(activeWindow);
   if (activeLeaf && engine.isLeafInSideColumn(activeWindow, activeLeaf)) {
-    return engine.getCenterLeafSync(activeWindow, newLeaf);
+    const routedLeaf = engine.getCenterLeafSync(activeWindow, newLeaf);
+    attachPostRouteOpenSync(state, routedLeaf, activeWindow);
+    return routedLeaf;
   }
 
   if (!activeLeaf || getWindowOfLeaf(activeLeaf) !== activeWindow) {
-    return engine.getCenterLeafSync(activeWindow, newLeaf);
+    const routedLeaf = engine.getCenterLeafSync(activeWindow, newLeaf);
+    attachPostRouteOpenSync(state, routedLeaf, activeWindow);
+    return routedLeaf;
   }
 
   return null;
+}
+
+/**
+ * Attaches a one-shot `openFile` hook onto a popout content leaf returned by
+ * `routeGetLeaf()`. Sidebar callers such as File Explorer invoke `openFile()`
+ * without `{ active: true }` (so Obsidian sets `active: false` when the
+ * sidebar leaf is currently active) and synchronously reset `activeLeaf` back
+ * via `setActiveLeaf(getMostRecentLeaf())` — which inside a popout points back
+ * to the clicked sidebar leaf. Syncing the tracker and activating `targetLeaf`
+ * right after `openFile` resolves restores native `active-leaf-change` and
+ * `file-open` propagation to Outline / Properties / Backlinks in the popout.
+ */
+function attachPostRouteOpenSync(
+  state: InterceptorState,
+  targetLeaf: WorkspaceLeaf,
+  targetWindow: Window
+): void {
+  const leafRecord = targetLeaf as unknown as Record<string, unknown>;
+  const existingRestore = leafRecord.__workspaceInterceptorRestoreOpenSync;
+  if (typeof existingRestore === "function") {
+    (existingRestore as () => void)();
+  }
+
+  const hadOwnOpenFile = hasOwnMethod(leafRecord, "openFile");
+  const origOpenFile = leafRecord.openFile as
+    | ((file: TFile, openState?: unknown) => Promise<void>)
+    | undefined;
+  if (typeof origOpenFile !== "function") return;
+
+  let restored = false;
+  const scheduleTimeout = typeof window !== "undefined" ? window.setTimeout.bind(window) : setTimeout;
+  const cancelTimeout = typeof window !== "undefined" ? window.clearTimeout.bind(window) : clearTimeout;
+  const restore = () => {
+    if (restored) return;
+    restored = true;
+    cancelTimeout(timer);
+    if (leafRecord.openFile === wrappedOpenFile) {
+      if (hadOwnOpenFile) {
+        leafRecord.openFile = origOpenFile;
+      } else {
+        delete leafRecord.openFile;
+      }
+    }
+    if (leafRecord.__workspaceInterceptorRestoreOpenSync === restore) {
+      delete leafRecord.__workspaceInterceptorRestoreOpenSync;
+    }
+  };
+
+  const timer = scheduleTimeout(restore, 500);
+  const wrappedOpenFile = async (file: TFile, openState?: unknown): Promise<void> => {
+    restore();
+    const prevWindowFile = state.tracker.getActiveFileForWindow(targetWindow);
+    const shouldActivate = (openState as { active?: boolean } | undefined)?.active !== false;
+    if (file && !targetWindow.closed) {
+      state.tracker.setLastActiveWindow(targetWindow);
+      state.tracker.setWindowActiveFile(targetWindow, file);
+    }
+    // Activate `targetLeaf` before `origOpenFile` (matching native `getUnpinnedLeaf(true)`):
+    // Obsidian's `openFile()` checks `this === workspace.activeLeaf` for `active`, and
+    // `setEphemeralState()` (e.g. tag/property `propertyMatches` search clicks) inspects
+    // `workspace.activeEditor` / `workspace.activeLeaf` during `openFile`; if `activeLeaf`
+    // remained on the sidebar search leaf, Obsidian would fall back to `ensurePropertiesView()`
+    // and activate a global "File properties" leaf (even in Main Window).
+    if (shouldActivate && !targetWindow.closed && typeof state.workspace.setActiveLeaf === "function") {
+      state.workspace.setActiveLeaf(targetLeaf, { focus: true });
+    }
+
+    await Reflect.apply(origOpenFile, targetLeaf, [file, openState]);
+
+    if (targetWindow.closed) return;
+    if (getWindowOfLeaf(targetLeaf) !== targetWindow) return;
+
+    state.tracker.setLastActiveWindow(targetWindow);
+    if (file) {
+      state.tracker.setWindowActiveFile(targetWindow, file);
+    }
+
+    // Re-assert activation if caller (e.g. FileExplorer.onSelfClick) synchronously
+    // called setActiveLeaf(getMostRecentLeaf()) right after openFile() started.
+    if (shouldActivate && typeof state.workspace.setActiveLeaf === "function") {
+      state.workspace.setActiveLeaf(targetLeaf, { focus: true });
+    }
+
+    const wsExt = state.workspace as {
+      lastActiveFile?: TFile | null;
+      trigger?: (name: string, ...args: unknown[]) => void;
+    };
+    if (
+      shouldActivate &&
+      file &&
+      prevWindowFile !== file &&
+      wsExt.lastActiveFile === file &&
+      typeof wsExt.trigger === "function"
+    ) {
+      wsExt.trigger("file-open", file);
+    }
+  };
+
+  leafRecord.__workspaceInterceptorRestoreOpenSync = restore;
+  leafRecord.openFile = wrappedOpenFile;
 }
 
 /** 以中央編輯區 leaf 為錨點建立 split；失敗或無 API 時回傳 null（fallback 原生）。 */
@@ -447,6 +555,7 @@ function install(state: InterceptorState): void {
   }
 
   workspace.__workspaceInterceptorInstalled = true;
+  state.implementationRevision = SHARED_IMPLEMENTATION_REVISION;
   state.installed = true;
 }
 
@@ -479,6 +588,7 @@ function uninstall(state: InterceptorState): void {
   // Keep originals across uninstall/install: an older participant's wrapper may
   // still be installed and read these descriptors. Our own methods are recaptured
   // on the next install, so their descriptors cannot become stale.
+  delete state.implementationRevision;
   state.installed = false;
 }
 
@@ -490,6 +600,12 @@ export function acquireWorkspaceInterceptor(
   if (!participant.id) throw new Error("Workspace interceptor participant id is required");
   const state = getState(app);
   state.participants.set(participant.id, participant);
+  if (
+    state.installed &&
+    (!state.implementationRevision || SHARED_IMPLEMENTATION_REVISION > state.implementationRevision)
+  ) {
+    uninstall(state);
+  }
   install(state);
 }
 

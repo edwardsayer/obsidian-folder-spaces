@@ -54,7 +54,12 @@ export type PopoutSide = "left" | "right";
 
 export const INITIAL_SPLIT_RATIO = 0.34;
 
-function isStickyManagedWindow(win: Window): boolean {
+export function isStickyRailPanelWindow(win: Window | null | undefined): boolean {
+  const body = win?.document?.body;
+  return Boolean(body && body.classList.contains("window-spaces-sticky-rail-panel-win"));
+}
+
+export function isStickyManagedWindow(win: Window | null | undefined): boolean {
   const body = win?.document?.body;
   return Boolean(
     body &&
