@@ -7,6 +7,7 @@ import {
   getDefaultItemDisplayName,
   getFolderSpaceTitle,
   getFrontMatterTitleResolver,
+  getItemTitleTextElement,
   getRelativePathToFolderSpace,
   getSourceCustomTitle,
   isMirrorAttribute,
@@ -303,6 +304,33 @@ test("mirrorItemTitleText applies, restores original filename, and skips active 
   renamingTextEl.setAttribute("contenteditable", "true");
   mirrorItemTitleText({ innerEl: renamingTextEl }, "Should Not Clobber");
   assert.equal(renamingTextEl.textContent, "draft-rename");
+});
+
+test("getItemTitleTextElement prefers Obsidian find() helper and falls back to querySelector", () => {
+  const directInner = createFakeTextEl("Direct");
+  assert.equal(getItemTitleTextElement({ innerEl: directInner }), directInner);
+
+  const foundViaFind = createFakeTextEl("ViaFind");
+  const findOnlyItem = {
+    titleEl: {
+      find: () => foundViaFind,
+      querySelector: () => {
+        throw new Error("querySelector fallback should not run when find() exists");
+      }
+    } as unknown as HTMLElement
+  };
+  assert.equal(getItemTitleTextElement(findOnlyItem), foundViaFind);
+
+  const foundViaQuery = createFakeTextEl("ViaQuery");
+  const queryFallbackItem = {
+    selfEl: {
+      querySelector: () => foundViaQuery
+    } as unknown as HTMLElement
+  };
+  assert.equal(getItemTitleTextElement(queryFallbackItem), foundViaQuery);
+
+  assert.equal(getItemTitleTextElement({ titleEl: {} as HTMLElement }), null);
+  assert.equal(getItemTitleTextElement(undefined), null);
 });
 
 

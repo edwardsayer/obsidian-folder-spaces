@@ -140,6 +140,11 @@ export function mirrorIconElement(
   }
 }
 
+interface QueryableContainerLike {
+  find?: (selector: string) => HTMLElement | null;
+  querySelector?: (selector: string) => Element | null;
+}
+
 export function getItemTitleTextElement(item: FileExplorerItemLike | undefined): HTMLElement | null {
   if (!item) {
     return null;
@@ -148,10 +153,19 @@ export function getItemTitleTextElement(item: FileExplorerItemLike | undefined):
     return item.innerEl;
   }
   const container = item.titleEl ?? item.selfEl;
-  if (!container || typeof container.querySelector !== "function") {
+  if (!container) {
     return null;
   }
-  return container.querySelector<HTMLElement>(ITEM_TITLE_TEXT_SELECTOR);
+  // Prefer Obsidian's native HTMLElement.find() helper over referencing
+  // DOM querySelector as a property (whose deprecated tag-name overload triggers warnings).
+  const queryable: QueryableContainerLike = container;
+  if (typeof queryable.find === "function") {
+    return queryable.find(ITEM_TITLE_TEXT_SELECTOR) ?? null;
+  }
+  if (typeof queryable.querySelector === "function") {
+    return queryable.querySelector(ITEM_TITLE_TEXT_SELECTOR) as HTMLElement | null;
+  }
+  return null;
 }
 
 export function isItemBeingRenamed(item: FileExplorerItemLike | undefined): boolean {
